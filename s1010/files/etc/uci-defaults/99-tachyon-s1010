@@ -1,0 +1,19 @@
+#!/bin/sh
+# Tachyon S1010 first-boot initialization.
+# The ImageBuilder installs the Tachyon APK into the immutable firmware image;
+# this script enables the procd service after /overlay has been mounted.
+set -eu
+
+[ -x /usr/bin/tachyon ] || exit 1
+[ -x /usr/bin/tachyon-core ] || exit 1
+[ -x /etc/init.d/tachyon ] || exit 1
+
+mkdir -p /etc/tachyon /etc/tachyon-core /tmp/tachyon-rs /tmp/dnsmasq.d
+chmod 0700 /etc/tachyon
+
+# Keep the normal OpenWrt WAN/LAN/Wi-Fi/DHCP/firewall defaults intact.
+# Tachyon's daemon starts with its native defaults; the user imports the AWG
+# profile and selects/edits routing sections through the web UI.
+/etc/init.d/tachyon enable
+
+exit 0
