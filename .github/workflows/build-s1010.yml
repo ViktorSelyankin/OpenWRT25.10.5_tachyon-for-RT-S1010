@@ -1,0 +1,215 @@
+name: Tachyon S1010 firmware
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - s1010
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tachyon-s1010-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  OPENWRT_VERSION: "25.12.6"
+  OPENWRT_TARGET: "ramips"
+  OPENWRT_SUBTARGET: "mt7620"
+  OPENWRT_PROFILE: "rostelecom_s1010"
+
+jobs:
+  build:
+    name: Build Tachyon S1010 (OpenWrt 25.12.6 / Light / MIPSEL)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout Tachyon fork
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential clang llvm-dev lld \
+            gcc-mipsel-linux-gnu binutils-mipsel-linux-gnu \
+            libssl-dev pkg-config zstd squashfs-tools \
+            python3 python3-pip jq curl wget file xz-utils \
+            nodejs npm
+
+      - name: Setup Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rust-src
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: Build Light LuCI assets
+        working-directory: fe-app-tachyon
+        run: |
+          npm ci
+          npm run build:light
+
+      - name: Prepare MIPS little-endian musl sysroot
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /opt/mipsel-musl
+          sudo chown -R "$(id -u):$(id -g)" /opt/mipsel-musl
+          if [ ! -f /opt/mipsel-musl/lib/libunwind.a ]; then
+            curl -fsSL --retry 3 -o /tmp/musl.tar.gz https://musl.libc.org/releases/musl-1.2.5.tar.gz
+            tar -xzf /tmp/musl.tar.gz -C /tmp
+            (cd /tmp/musl-1.2.5 && \
+              CROSS_COMPILE=mipsel-linux-gnu- \
+              CFLAGS="-mips32r2 -msoft-float" \
+              ./configure --prefix=/opt/mipsel-musl && \
+              make -j"$(nproc)" && make install)
+            echo 'int _dl_find_object(void *pc, void *dlfo) { return -1; }' > /tmp/dlfo.c
+            mipsel-linux-gnu-gcc -mips32r2 -msoft-float -c /tmp/dlfo.c -o /tmp/dlfo.o
+            mkdir -p /tmp/eh-mipsel
+            (cd /tmp/eh-mipsel && \
+              mipsel-linux-gnu-ar x "$(mipsel-linux-gnu-gcc -mips32r2 -msoft-float -print-file-name=libgcc_eh.a)")
+            mipsel-linux-gnu-ar crs /opt/mipsel-musl/lib/libunwind.a /tmp/eh-mipsel/*.o /tmp/dlfo.o
+          fi
+          {
+            echo "CC_mipsel_unknown_linux_musl=mipsel-linux-gnu-gcc"
+            echo "CARGO_TARGET_MIPSEL_UNKNOWN_LINUX_MUSL_LINKER=mipsel-linux-gnu-gcc"
+            echo "RUSTFLAGS=-Z location-detail=none -Z fmt-debug=shallow -Z remap-cwd-prefix=. -C target-cpu=mips32r2 -C target-feature=+crt-static,+soft-float -C opt-level=z -C lto=fat -C codegen-units=1 -C link-self-contained=no -C force-unwind-tables=no -C link-arg=-mips32r2 -C link-arg=-msoft-float -C link-arg=-B/opt/mipsel-musl/lib -C link-arg=-L/opt/mipsel-musl/lib -C link-arg=-static -C link-arg=-Wl,--no-eh-frame-hdr -C link-arg=-z -C link-arg=noseparate-code -C link-arg=-z -C link-arg=norelro"
+          } >> "$GITHUB_ENV"
+
+      - name: Build Tachyon Light package for MIPSEL
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(sed -nE '0,/^version = "([^"]+)"/s//\1/p' Cargo.toml | head -n1)"
+          [[ -n "$VERSION" ]]
+          echo "TACHYON_VERSION=$VERSION" >> "$GITHUB_ENV"
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          export TACHYON_BUILD_COMMIT="$(git rev-parse HEAD)"
+          export TACHYON_TARGETS="mipsel-unknown-linux-musl:mipsel"
+          export TACHYON_EDITIONS="light"
+          export TACHYON_BUILD_STD=1
+          export SKIP_FE_BUILD=1
+          ./build.sh "$VERSION" "$GITHUB_WORKSPACE/dist/tachyon"
+
+          APK="$GITHUB_WORKSPACE/dist/tachyon/tachyon-mipsel-v${VERSION}_light.apk"
+          test -s "$APK"
+          echo "TACHYON_APK=$APK" >> "$GITHUB_ENV"
+          sha256sum "$APK" | tee "$GITHUB_WORKSPACE/dist/tachyon/tachyon-apk.sha256"
+
+      - name: Download and verify official Tachyon Core MIPSEL release
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/dist/core" "$GITHUB_WORKSPACE/s1010/files/usr/bin"
+          curl -fsSL https://api.github.com/repos/Dushnilin/tachyon-core/releases/latest \
+            -o "$GITHUB_WORKSPACE/dist/core/release.json"
+          CORE_TAG="$(jq -r '.tag_name' "$GITHUB_WORKSPACE/dist/core/release.json")"
+          CORE_URL="$(jq -r '.assets[] | select(.name | test("^tachyon-core-mipsel-.*\\.tar\\.gz$")) | .browser_download_url' "$GITHUB_WORKSPACE/dist/core/release.json" | head -n1)"
+          SUMS_URL="$(jq -r '.assets[] | select(.name == "SHA256SUMS") | .browser_download_url' "$GITHUB_WORKSPACE/dist/core/release.json")"
+          test -n "$CORE_TAG" && test -n "$CORE_URL" && test -n "$SUMS_URL"
+          CORE_ARCHIVE="${CORE_URL##*/}"
+          curl -fsSL "$SUMS_URL" -o "$GITHUB_WORKSPACE/dist/core/SHA256SUMS"
+          curl -fsSL "$CORE_URL" -o "$GITHUB_WORKSPACE/dist/core/$CORE_ARCHIVE"
+          awk -v f="$CORE_ARCHIVE" '$2 == f || $2 == "*" f { print $1 "  " $2 }' \
+            "$GITHUB_WORKSPACE/dist/core/SHA256SUMS" > "$GITHUB_WORKSPACE/dist/core/checksum.entry"
+          test -s "$GITHUB_WORKSPACE/dist/core/checksum.entry"
+          (cd "$GITHUB_WORKSPACE/dist/core" && sha256sum -c checksum.entry)
+          mkdir -p "$GITHUB_WORKSPACE/dist/core/unpacked"
+          tar -xzf "$GITHUB_WORKSPACE/dist/core/$CORE_ARCHIVE" -C "$GITHUB_WORKSPACE/dist/core/unpacked"
+          CORE_BIN="$(find "$GITHUB_WORKSPACE/dist/core/unpacked" -type f -name 'tachyon-core-mipsel-*' -print -quit)"
+          test -n "$CORE_BIN"
+          readelf -h "$CORE_BIN" | tee "$GITHUB_WORKSPACE/dist/core/elf-header.txt"
+          readelf -h "$CORE_BIN" | grep -q 'Class:.*ELF32'
+          readelf -h "$CORE_BIN" | grep -q 'Data:.*little endian'
+          readelf -h "$CORE_BIN" | grep -q 'Machine:.*MIPS'
+          install -m 0755 "$CORE_BIN" "$GITHUB_WORKSPACE/s1010/files/usr/bin/tachyon-core"
+          echo "TACHYON_CORE_TAG=$CORE_TAG" >> "$GITHUB_ENV"
+          echo "TACHYON_CORE_SHA256=$(sha256sum "$GITHUB_WORKSPACE/s1010/files/usr/bin/tachyon-core" | awk '{print $1}')" >> "$GITHUB_ENV"
+          echo "TACHYON_CORE_ARCHIVE=$CORE_ARCHIVE" >> "$GITHUB_ENV"
+
+      - name: Prepare first-boot integration
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod 0755 s1010/files/etc/uci-defaults/99-tachyon-s1010
+          install -D -m 0644 "$TACHYON_APK" "$GITHUB_WORKSPACE/dist/tachyon/tachyon.apk"
+          cp "$TACHYON_APK" "$GITHUB_WORKSPACE/dist/tachyon/tachyon-s1010.apk"
+
+      - name: Download OpenWrt ImageBuilder
+        shell: bash
+        run: |
+          set -euo pipefail
+          IB="openwrt-imagebuilder-${OPENWRT_VERSION}-${OPENWRT_TARGET}-${OPENWRT_SUBTARGET}.Linux-x86_64.tar.zst"
+          URL="https://downloads.openwrt.org/releases/${OPENWRT_VERSION}/targets/${OPENWRT_TARGET}/${OPENWRT_SUBTARGET}/${IB}"
+          mkdir -p "$GITHUB_WORKSPACE/imagebuilder"
+          curl -fL --retry 3 "$URL" -o "/tmp/$IB"
+          echo "bc43bf44422882a95381e1e2607074e650bcb53c93459d4bd6c573aa1e410729  /tmp/$IB" | sha256sum -c -
+          tar --zstd -xf "/tmp/$IB" -C "$GITHUB_WORKSPACE/imagebuilder" --strip-components=1
+          echo "IMAGEBUILDER_DIR=$GITHUB_WORKSPACE/imagebuilder" >> "$GITHUB_ENV"
+
+      - name: Build S1010 firmware with Tachyon
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$IMAGEBUILDER_DIR"
+          cp "$GITHUB_WORKSPACE/dist/tachyon/tachyon-s1010.apk" packages/
+          PACKAGES="tachyon luci luci-ssl luci-i18n-base-ru luci-app-firewall ca-bundle kmod-tun kmod-nft-tproxy kmod-nft-socket kmod-nft-fib"
+          {
+            echo "OpenWrt ImageBuilder package selection:"
+            echo "$PACKAGES"
+            echo
+            echo "ImageBuilder profile:"
+            make info
+          } > "$GITHUB_WORKSPACE/dist/firmware/imagebuilder-profile.txt"
+          make image PROFILE="$OPENWRT_PROFILE" PACKAGES="$PACKAGES" FILES="$GITHUB_WORKSPACE/s1010/files" 2>&1 | tee "$GITHUB_WORKSPACE/dist/firmware/imagebuilder-build.log"
+
+      - name: Audit firmware and collect outputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT="$GITHUB_WORKSPACE/dist/firmware"
+          mkdir -p "$OUT"
+          find "$IMAGEBUILDER_DIR/bin/targets/$OPENWRT_TARGET/$OPENWRT_SUBTARGET" \
+            -maxdepth 1 -type f -name "*${OPENWRT_PROFILE}*" -exec cp -v {} "$OUT/" \;
+          test "$(find "$OUT" -maxdepth 1 -type f | wc -l)" -gt 0
+          {
+            echo "Project: Tachyon S1010"
+            echo "OpenWrt: $OPENWRT_VERSION"
+            echo "Target: $OPENWRT_TARGET/$OPENWRT_SUBTARGET"
+            echo "Profile: $OPENWRT_PROFILE"
+            echo "Tachyon edition: Light"
+            echo "Tachyon source commit: $(git rev-parse HEAD)"
+            echo "Tachyon version: $TACHYON_VERSION"
+            echo "Tachyon APK SHA256: $(sha256sum "$GITHUB_WORKSPACE/dist/tachyon/tachyon-s1010.apk" | awk '{print $1}')"
+            echo "Tachyon Core release: $TACHYON_CORE_TAG"
+            echo "Tachyon Core binary SHA256: $TACHYON_CORE_SHA256"
+            echo "ImageBuilder SHA256: bc43bf44422882a95381e1e2607074e650bcb53c93459d4bd6c573aa1e410729"
+            echo
+            echo "Requested packages: $PACKAGES"
+            echo "=== Firmware files ==="
+            for f in "$OUT"/*; do
+              [ -f "$f" ] || continue
+              stat -c '%n %s bytes' "$f"
+              sha256sum "$f"
+            done
+          } > "$OUT/build-audit.txt"
+          cat "$OUT/build-audit.txt"
+
+      - name: Upload firmware candidate and build materials
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tachyon-s1010-openwrt-${{ env.OPENWRT_VERSION }}
+          path: |
+            dist/firmware/*
+            dist/tachyon/tachyon-s1010.apk
+            dist/core/SHA256SUMS
+            dist/core/elf-header.txt
+            dist/core/release.json
+            dist/tachyon/tachyon-apk.sha256
+          if-no-files-found: warn
+          retention-days: 30
