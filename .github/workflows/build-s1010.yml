@@ -193,14 +193,61 @@ jobs:
           tar --zstd -xf "/tmp/$IB" -C "$GITHUB_WORKSPACE/imagebuilder" --strip-components=1
           echo "IMAGEBUILDER_DIR=$GITHUB_WORKSPACE/imagebuilder" >> "$GITHUB_ENV"
 
-      - name: Build S1010 firmware with Tachyon
+      - name: Stage and validate Tachyon APK in ImageBuilder
         shell: bash
         run: |
           set -euo pipefail
           cd "$IMAGEBUILDER_DIR"
           mkdir -p "$GITHUB_WORKSPACE/dist/firmware"
-          cp "$GITHUB_WORKSPACE/dist/tachyon/tachyon-s1010.apk" packages/
+
+          APK_SOURCE="$TACHYON_APK"
+          test -s "$APK_SOURCE" || { echo "::error::Tachyon APK missing: $APK_SOURCE"; exit 1; }
+          cp -f "$APK_SOURCE" packages/
+          APK_FILE="packages/$(basename "$APK_SOURCE")"
+          test -s "$APK_FILE"
+
+          echo "=== Local package files ===" | tee "$GITHUB_WORKSPACE/dist/firmware/local-apk-check.txt"
+          find packages -maxdepth 1 -type f -name '*.apk' -printf '%f %s bytes\n' | tee -a "$GITHUB_WORKSPACE/dist/firmware/local-apk-check.txt"
+          echo "=== Tachyon APK control metadata ===" | tee -a "$GITHUB_WORKSPACE/dist/firmware/local-apk-check.txt"
+          python3 - "$APK_FILE" <<'PYAPK' | tee -a "$GITHUB_WORKSPACE/dist/firmware/local-apk-check.txt"
+          import gzip, io, sys, tarfile
+          path = sys.argv[1]
+          raw = open(path, 'rb').read()
+          # OpenWrt APK v2 consists of concatenated gzip-compressed control and data tar streams.
+          stream = io.BytesIO(raw)
+          with gzip.GzipFile(fileobj=stream) as gz:
+              control = gz.read()
+          with tarfile.open(fileobj=io.BytesIO(control), mode='r:') as tf:
+              member = tf.extractfile('.PKGINFO')
+              if member is None:
+                  raise SystemExit('APK control archive has no .PKGINFO')
+              text = member.read().decode('utf-8', 'replace')
+          print(text)
+          if 'pkgname = tachyon\n' not in text:
+              raise SystemExit('APK .PKGINFO does not declare pkgname = tachyon')
+          PYAPK
+
+          APK_HOST="$(find "$IMAGEBUILDER_DIR" -path '*/bin/apk' -perm -u+x -print -quit)"
+          test -n "$APK_HOST" || { echo "::error::ImageBuilder host apk utility not found"; find . -maxdepth 4 -type f -name apk -print; exit 1; }
+          echo "Using APK utility: $APK_HOST"
+          rm -f packages/packages.adb
+          (cd packages && "$APK_HOST" mkndx --allow-untrusted --output packages.adb ./*.apk)
+          test -s packages/packages.adb || { echo "::error::APK index was not generated"; exit 1; }
+          "$APK_HOST" adbdump --format json packages/packages.adb > "$GITHUB_WORKSPACE/dist/firmware/local-packages-index.json"
+          grep -q 'tachyon' "$GITHUB_WORKSPACE/dist/firmware/local-packages-index.json" || {
+            echo "::error::Tachyon is absent from generated local APK index"
+            cat "$GITHUB_WORKSPACE/dist/firmware/local-packages-index.json"
+            exit 1
+          }
+          echo "Tachyon package successfully indexed." | tee -a "$GITHUB_WORKSPACE/dist/firmware/local-apk-check.txt"
+
+      - name: Build S1010 firmware with Tachyon
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$IMAGEBUILDER_DIR"
           PACKAGES="tachyon luci luci-ssl luci-i18n-base-ru luci-app-firewall ca-bundle kmod-tun kmod-nft-tproxy kmod-nft-socket kmod-nft-fib"
+          echo "PACKAGES=$PACKAGES" >> "$GITHUB_ENV"
           {
             echo "OpenWrt ImageBuilder package selection:"
             echo "$PACKAGES"
