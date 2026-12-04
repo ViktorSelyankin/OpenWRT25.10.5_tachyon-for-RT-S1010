@@ -193,7 +193,7 @@ jobs:
           tar --zstd -xf "/tmp/$IB" -C "$GITHUB_WORKSPACE/imagebuilder" --strip-components=1
           echo "IMAGEBUILDER_DIR=$GITHUB_WORKSPACE/imagebuilder" >> "$GITHUB_ENV"
 
-      - name: Stage and validate Tachyon APK in ImageBuilder
+      - name: Convert Tachyon APKv2 to OpenWrt APKv3 and index it
         shell: bash
         run: |
           set -euo pipefail
@@ -202,44 +202,29 @@ jobs:
 
           APK_SOURCE="$TACHYON_APK"
           test -s "$APK_SOURCE" || { echo "::error::Tachyon APK missing: $APK_SOURCE"; exit 1; }
-          cp -f "$APK_SOURCE" packages/
-          APK_FILE="packages/$(basename "$APK_SOURCE")"
-          test -s "$APK_FILE"
+          APK_HOST="$IMAGEBUILDER_DIR/staging_dir/host/bin/apk"
+          test -x "$APK_HOST" || { echo "::error::ImageBuilder apk-tools 3 binary missing"; exit 1; }
 
-          echo "=== Local package files ===" | tee "$GITHUB_WORKSPACE/dist/firmware/local-apk-check.txt"
-          find packages -maxdepth 1 -type f -name '*.apk' -printf '%f %s bytes\n' | tee -a "$GITHUB_WORKSPACE/dist/firmware/local-apk-check.txt"
-          echo "=== Tachyon APK control metadata ===" | tee -a "$GITHUB_WORKSPACE/dist/firmware/local-apk-check.txt"
-          python3 - "$APK_FILE" <<'PYAPK' | tee -a "$GITHUB_WORKSPACE/dist/firmware/local-apk-check.txt"
-          import gzip, io, sys, tarfile
-          path = sys.argv[1]
-          raw = open(path, 'rb').read()
-          # OpenWrt APK v2 consists of concatenated gzip-compressed control and data tar streams.
-          stream = io.BytesIO(raw)
-          with gzip.GzipFile(fileobj=stream) as gz:
-              control = gz.read()
-          with tarfile.open(fileobj=io.BytesIO(control), mode='r:') as tf:
-              member = tf.extractfile('.PKGINFO')
-              if member is None:
-                  raise SystemExit('APK control archive has no .PKGINFO')
-              text = member.read().decode('utf-8', 'replace')
-          print(text)
-          if 'pkgname = tachyon\n' not in text:
-              raise SystemExit('APK .PKGINFO does not declare pkgname = tachyon')
-          PYAPK
+          echo "=== Input APK format ==="
+          od -An -tx1 -N8 "$APK_SOURCE"
+          # Tachyon's package builder currently emits APKv2 (concatenated gzip streams).
+          # OpenWrt 25.12 uses apk-tools 3 / APKv3 (ADB container), so convert it
+          # using the exact apk-tools binary shipped with this ImageBuilder.
+          python3 "$GITHUB_WORKSPACE/tools/convert_tachyon_apk_v2_to_v3.py" \
+            --apk "$APK_SOURCE" \
+            --apk-tool "$APK_HOST" \
+            --output "$GITHUB_WORKSPACE/dist/firmware/tachyon-2.0.0-r1.apk"
 
-          APK_HOST="$(find "$IMAGEBUILDER_DIR" -path '*/bin/apk' -perm -u+x -print -quit)"
-          test -n "$APK_HOST" || { echo "::error::ImageBuilder host apk utility not found"; find . -maxdepth 4 -type f -name apk -print; exit 1; }
-          echo "Using APK utility: $APK_HOST"
+          install -m 0644 "$GITHUB_WORKSPACE/dist/firmware/tachyon-2.0.0-r1.apk" packages/tachyon-2.0.0-r1.apk
+          test "$(head -c 3 packages/tachyon-2.0.0-r1.apk)" = "ADB" || { echo "::error::Tachyon package is not APKv3"; exit 1; }
+
+          echo "=== Index local APKv3 package ==="
           rm -f packages/packages.adb
-          (cd packages && "$APK_HOST" mkndx --allow-untrusted --output packages.adb ./*.apk)
+          (cd packages && "$APK_HOST" mkndx --allow-untrusted --output packages.adb ./tachyon-2.0.0-r1.apk)
           test -s packages/packages.adb || { echo "::error::APK index was not generated"; exit 1; }
-          "$APK_HOST" adbdump --format json packages/packages.adb > "$GITHUB_WORKSPACE/dist/firmware/local-packages-index.json"
-          grep -q 'tachyon' "$GITHUB_WORKSPACE/dist/firmware/local-packages-index.json" || {
-            echo "::error::Tachyon is absent from generated local APK index"
-            cat "$GITHUB_WORKSPACE/dist/firmware/local-packages-index.json"
-            exit 1
-          }
-          echo "Tachyon package successfully indexed." | tee -a "$GITHUB_WORKSPACE/dist/firmware/local-apk-check.txt"
+          "$APK_HOST" adbdump packages/packages.adb | tee "$GITHUB_WORKSPACE/dist/firmware/tachyon-index.txt"
+          grep -q 'tachyon' "$GITHUB_WORKSPACE/dist/firmware/tachyon-index.txt" || { echo "::error::Tachyon missing from local index"; exit 1; }
+          echo "Tachyon APKv3 package indexed successfully."
 
       - name: Build S1010 firmware with Tachyon
         shell: bash
