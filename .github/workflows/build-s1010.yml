@@ -93,7 +93,7 @@ jobs:
           export TACHYON_EDITIONS="light"
           export TACHYON_BUILD_STD=1
           export SKIP_FE_BUILD=1
-          ./build.sh "$VERSION" "$GITHUB_WORKSPACE/dist/tachyon"
+          bash ./build.sh "$VERSION" "$GITHUB_WORKSPACE/dist/tachyon"
 
           APK="$GITHUB_WORKSPACE/dist/tachyon/tachyon-mipsel-v${VERSION}_light.apk"
           test -s "$APK"
