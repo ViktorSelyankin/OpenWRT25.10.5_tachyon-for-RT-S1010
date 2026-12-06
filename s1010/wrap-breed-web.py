@@ -6,7 +6,7 @@ import struct
 from pathlib import Path
 
 HEADER_OFFSET = 0x30000
-UIMAGE_OFFSET = 0x30400
+UIMAGE_OFFSET = 0x30500  # Skip the generic nested-uImage probe at 0x30400.
 FLASH_START = 0xA0000
 FLASH_END = 0xF90000
 ERASE_SIZE = 0x10000
