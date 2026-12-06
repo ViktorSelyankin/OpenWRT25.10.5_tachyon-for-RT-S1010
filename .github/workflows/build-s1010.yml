@@ -17,7 +17,7 @@ env:
   OPENWRT_VERSION: "25.12.6"
   OPENWRT_TARGET: "ramips"
   OPENWRT_SUBTARGET: "mt7620"
-  OPENWRT_PROFILE: "rostelecom_s1010"
+  OPENWRT_PROFILE: "rostelecom_s1010-breed"
 
 jobs:
   build:
@@ -34,7 +34,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ViktorSelyankin/tachyon-core
-          ref: main
+          ref: 2bb66892840edcc0c54e92618085997b041f4414
           path: core-src
           persist-credentials: false
 
@@ -46,7 +46,7 @@ jobs:
             gcc-mipsel-linux-gnu binutils-mipsel-linux-gnu \
             libssl-dev pkg-config zstd squashfs-tools \
             python3 python3-pip jq curl wget file xz-utils \
-            nodejs npm
+            nodejs npm gawk
 
       - name: Setup Rust toolchains
         run: |
@@ -122,7 +122,6 @@ jobs:
 
           echo "Core repository: https://github.com/ViktorSelyankin/tachyon-core"
           echo "Core commit: $(git -C "$CORE_DIR" rev-parse HEAD)"
-          echo "Core requested ref: main"
           echo "Core workspace manifest:"
           sed -n '1,45p' "$CORE_DIR/Cargo.toml"
 
@@ -131,7 +130,7 @@ jobs:
           # the same MIPS build-std recipe as the Core project's release workflow.
           cd "$CORE_DIR"
           cargo +nightly-2026-10-30 build \
-            -p core-cli \
+            --locked -p core-cli --features full \
             --release \
             --target mipsel-unknown-linux-musl \
             -Z build-std=std,panic_abort \
@@ -144,10 +143,7 @@ jobs:
 
           file "$CORE_OUT/tachyon-core-mipsel" | tee "$CORE_OUT/file.txt"
           readelf -h "$CORE_OUT/tachyon-core-mipsel" | tee "$CORE_OUT/elf-header.txt"
-          readelf -A "$CORE_OUT/tachyon-core-mipsel" | tee "$CORE_OUT/elf-attributes.txt" || true
-          readelf -h "$CORE_OUT/tachyon-core-mipsel" | grep -q 'Class:.*ELF32'
-          readelf -h "$CORE_OUT/tachyon-core-mipsel" | grep -q 'Data:.*little endian'
-          readelf -h "$CORE_OUT/tachyon-core-mipsel" | grep -q 'Machine:.*MIPS'
+          bash "$GITHUB_WORKSPACE/s1010/check-mipsel-abi.sh" "$CORE_OUT/tachyon-core-mipsel" | tee "$CORE_OUT/elf-attributes.txt"
 
           CORE_SIZE="$(stat -c '%s' "$CORE_OUT/tachyon-core-mipsel")"
           echo "Core binary size: $CORE_SIZE bytes"
@@ -193,6 +189,12 @@ jobs:
           tar --zstd -xf "/tmp/$IB" -C "$GITHUB_WORKSPACE/imagebuilder" --strip-components=1
           echo "IMAGEBUILDER_DIR=$GITHUB_WORKSPACE/imagebuilder" >> "$GITHUB_ENV"
 
+      - name: Prepare S1010 Breed device profile and kernel
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash s1010/prepare-breed-imagebuilder.sh "$IMAGEBUILDER_DIR" s1010/files
+
       - name: Convert Tachyon APKv2 to native OpenWrt APKv3
         shell: bash
         run: |
@@ -230,7 +232,7 @@ jobs:
         run: |
           set -euo pipefail
           cd "$IMAGEBUILDER_DIR"
-          PACKAGES="tachyon luci luci-ssl luci-i18n-base-ru luci-app-firewall ca-bundle kmod-tun kmod-nft-tproxy kmod-nft-socket kmod-nft-fib"
+          PACKAGES="tachyon luci-ssl luci-i18n-base-ru luci-i18n-firewall-ru ca-bundle curl ip-full kmod-inet-diag kmod-tun kmod-nft-tproxy kmod-nft-socket kmod-nft-fib"
           echo "PACKAGES=$PACKAGES" >> "$GITHUB_ENV"
           {
             echo "OpenWrt ImageBuilder package selection:"
@@ -239,7 +241,7 @@ jobs:
             echo "ImageBuilder profile:"
             make info
           } > "$GITHUB_WORKSPACE/dist/firmware/imagebuilder-profile.txt"
-          make image IMAGE_SIZE=15487k PROFILE="$OPENWRT_PROFILE" PACKAGES="$PACKAGES" FILES="$GITHUB_WORKSPACE/s1010/files" 2>&1 | tee "$GITHUB_WORKSPACE/dist/firmware/imagebuilder-build.log"
+          make image PROFILE="$OPENWRT_PROFILE" PACKAGES="$PACKAGES" FILES="$GITHUB_WORKSPACE/s1010/files" 2>&1 | tee "$GITHUB_WORKSPACE/dist/firmware/imagebuilder-build.log"
 
       - name: Diagnose root filesystem size
         if: always()
@@ -258,20 +260,48 @@ jobs:
           set -euo pipefail
           OUT="$GITHUB_WORKSPACE/dist/firmware"
           mkdir -p "$OUT"
-          find "$IMAGEBUILDER_DIR/bin/targets/$OPENWRT_TARGET/$OPENWRT_SUBTARGET" \
-            -maxdepth 1 -type f -name "*${OPENWRT_PROFILE}*" -exec cp -v {} "$OUT/" \;
-          IMAGE="$OUT/openwrt-${OPENWRT_VERSION}-${OPENWRT_TARGET}-${OPENWRT_SUBTARGET}-${OPENWRT_PROFILE}-squashfs-sysupgrade.bin"
+          SOURCE="$IMAGEBUILDER_DIR/bin/targets/$OPENWRT_TARGET/$OPENWRT_SUBTARGET"
+          find "$SOURCE" -maxdepth 1 -type f \
+            \( -name "*${OPENWRT_PROFILE}.manifest" -o -name "*${OPENWRT_PROFILE}.bom.cdx.json" \) \
+            -exec cp -v {} "$OUT/" \;
+          IMAGE="$SOURCE/openwrt-${OPENWRT_VERSION}-${OPENWRT_TARGET}-${OPENWRT_SUBTARGET}-${OPENWRT_PROFILE}-squashfs-sysupgrade.bin"
           if [ ! -s "$IMAGE" ]; then
             echo "::error::No sysupgrade image produced; inspect ImageBuilder size warnings"
             exit 1
           fi
           SIZE="$(stat -c '%s' "$IMAGE")"
-          test "$SIZE" -le 15859712 || { echo "::error::Image exceeds S1010 partition: $SIZE"; exit 1; }
+          ROOTFS_OFFSET="$(python3 s1010/audit-breed-image.py "$IMAGE")"
+          "$IMAGEBUILDER_DIR/staging_dir/host/bin/fwtool" -i "$OUT/sysupgrade-metadata.json" "$IMAGE"
+          jq -e '.supported_devices == ["rostelecom,s1010-breed"]' "$OUT/sysupgrade-metadata.json"
+          MANIFEST="$OUT/openwrt-${OPENWRT_VERSION}-${OPENWRT_TARGET}-${OPENWRT_SUBTARGET}-${OPENWRT_PROFILE}.manifest"
+          for package in tachyon luci luci-ssl luci-i18n-base-ru luci-i18n-firewall-ru \
+              uhttpd kmod-rt2800-soc kmod-mt76x2 wpad-basic-mbedtls swconfig netifd \
+              dnsmasq dropbear firewall4 nftables-json curl ip-full kmod-inet-diag kmod-tun kmod-nft-tproxy \
+              kmod-nft-socket kmod-nft-fib; do
+            if ! grep -q "^$package " "$MANIFEST"; then
+              echo "::error::Missing firmware package $package"
+              exit 1
+            fi
+          done
+          ROOTFS="$(mktemp -d)"
+          trap 'rm -rf "$ROOTFS"' EXIT
+          unsquashfs -no-progress -offset "$ROOTFS_OFFSET" -d "$ROOTFS/root" "$IMAGE" \
+            usr/bin/tachyon usr/bin/tachyon-core etc/init.d/tachyon lib/upgrade/platform.sh
+          for binary in tachyon tachyon-core; do
+            bash s1010/check-mipsel-abi.sh "$ROOTFS/root/usr/bin/$binary" > "$OUT/$binary-elf.txt"
+          done
+          cmp "$ROOTFS/root/usr/bin/tachyon-core" dist/core/tachyon-core-mipsel
+          cmp "$ROOTFS/root/lib/upgrade/platform.sh" s1010/files/lib/upgrade/platform.sh
+          test -x "$ROOTFS/root/etc/init.d/tachyon"
+          cp "$IMAGE" "$OUT/"
           {
             echo "Project: Tachyon S1010"
             echo "OpenWrt: $OPENWRT_VERSION"
             echo "Target: $OPENWRT_TARGET/$OPENWRT_SUBTARGET"
             echo "Profile: $OPENWRT_PROFILE"
+            echo "Firmware bytes: $SIZE"
+            echo "SquashFS offset: $ROOTFS_OFFSET"
+            echo "Physical firmware interval: [0x70000, 0xf90000)"
             echo "Tachyon edition: Light"
             echo "Tachyon source commit: $(git rev-parse HEAD)"
             echo "Tachyon version: $TACHYON_VERSION"
@@ -286,18 +316,19 @@ jobs:
             echo "Requested packages: $PACKAGES"
             echo "=== Firmware files ==="
             for f in "$OUT"/*; do
-              [ -f "$f" ] || continue
+              [ -f "$f" ] && [ "$f" != "$OUT/build-audit.tmp" ] || continue
               stat -c '%n %s bytes' "$f"
               sha256sum "$f"
             done
-          } > "$OUT/build-audit.txt"
+          } > "$OUT/build-audit.tmp"
+          mv "$OUT/build-audit.tmp" "$OUT/build-audit.txt"
           cat "$OUT/build-audit.txt"
 
-      - name: Upload EXPERIMENTAL firmware candidate and build materials
+      - name: Upload Breed build materials and audited candidate
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: tachyon-s1010-openwrt-${{ env.OPENWRT_VERSION }}
+          name: tachyon-s1010-breed-candidate-openwrt-${{ env.OPENWRT_VERSION }}
           path: |
             dist/firmware/*
             dist/tachyon/tachyon-s1010.apk
