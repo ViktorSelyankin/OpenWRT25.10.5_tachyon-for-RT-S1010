@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - '1010'
+      - 's1010'
 
 permissions:
   contents: read
@@ -241,6 +241,17 @@ jobs:
           } > "$GITHUB_WORKSPACE/dist/firmware/imagebuilder-profile.txt"
           make image PROFILE="$OPENWRT_PROFILE" PACKAGES="$PACKAGES" FILES="$GITHUB_WORKSPACE/s1010/files" 2>&1 | tee "$GITHUB_WORKSPACE/dist/firmware/imagebuilder-build.log"
 
+      - name: Diagnose root filesystem size
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT="$GITHUB_WORKSPACE/dist/firmware"
+          mkdir -p "$OUT"
+          if [ -d "$GITHUB_WORKSPACE/imagebuilder/build_dir" ]; then
+            find "$GITHUB_WORKSPACE/imagebuilder/build_dir" -name root.squashfs -type f -print -exec stat -c '%s bytes' {} \; -exec unsquashfs -ll {} \; > "$OUT/rootfs-size-audit.txt"
+          fi
+
       - name: Audit firmware and collect outputs
         shell: bash
         run: |
@@ -249,7 +260,13 @@ jobs:
           mkdir -p "$OUT"
           find "$IMAGEBUILDER_DIR/bin/targets/$OPENWRT_TARGET/$OPENWRT_SUBTARGET" \
             -maxdepth 1 -type f -name "*${OPENWRT_PROFILE}*" -exec cp -v {} "$OUT/" \;
-          test "$(find "$OUT" -maxdepth 1 -type f | wc -l)" -gt 0
+          IMAGE="$OUT/openwrt-${OPENWRT_VERSION}-${OPENWRT_TARGET}-${OPENWRT_SUBTARGET}-${OPENWRT_PROFILE}-squashfs-sysupgrade.bin"
+          if [ ! -s "$IMAGE" ]; then
+            echo "::error::No sysupgrade image produced; inspect ImageBuilder size warnings"
+            exit 1
+          fi
+          SIZE="$(stat -c '%s' "$IMAGE")"
+          test "$SIZE" -le 7928832 || { echo "::error::Image exceeds S1010 partition: $SIZE"; exit 1; }
           {
             echo "Project: Tachyon S1010"
             echo "OpenWrt: $OPENWRT_VERSION"
