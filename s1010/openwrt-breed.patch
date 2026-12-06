@@ -1,15 +1,15 @@
-diff --git a/target/linux/ramips/dts/mt7620a_rostelecom_s1010-breed.dts b/target/linux/ramips/dts/mt7620a_rostelecom_s1010-breed.dts
+diff --git a/target/linux/ramips/dts/mt7620a_rostelecom_s1010-breed-web.dts b/target/linux/ramips/dts/mt7620a_rostelecom_s1010-breed-web.dts
 new file mode 100644
 index 0000000..9cb8d97
 --- /dev/null
-+++ b/target/linux/ramips/dts/mt7620a_rostelecom_s1010-breed.dts
++++ b/target/linux/ramips/dts/mt7620a_rostelecom_s1010-breed-web.dts
 @@ -0,0 +1,53 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 +
 +#include "mt7620a_sercomm_cpj.dtsi"
 +
 +/ {
-+	compatible = "rostelecom,s1010-breed", "ralink,mt7620a-soc";
++	compatible = "rostelecom,s1010-breed-web", "ralink,mt7620a-soc";
 +	model = "Rostelecom S1010 (Breed)";
 +
 +	/delete-node/ virtual_flash;
@@ -35,10 +35,10 @@ index 0000000..9cb8d97
 +			/delete-node/ partition@70000;
 +			/delete-node/ partition@800000;
 +
-+			partition@70000 {
++			partition@a0000 {
 +				compatible = "denx,uimage";
 +				label = "firmware";
-+				reg = <0x70000 0xf20000>;
++				reg = <0xa0000 0xef0000>;
 +			};
 +		};
 +	};
@@ -65,16 +65,16 @@ index d5c5ef4..be3de44 100644
  endef
  TARGET_DEVICES += rostelecom_s1010
  
-+define Device/rostelecom_s1010-breed
++define Device/rostelecom_s1010-breed-web
 +  SOC := mt7620a
 +  DEVICE_VENDOR := Rostelecom
 +  DEVICE_MODEL := S1010 (Breed)
-+  IMAGE_SIZE := 15488k
++  IMAGE_SIZE := 15296k
 +  DEVICE_PACKAGES := kmod-mt76x2
 +  IMAGE/sysupgrade.bin := append-kernel | pad-to $$$$(BLOCKSIZE) | append-rootfs | \
 +	pad-rootfs | append-metadata | check-size
 +endef
-+TARGET_DEVICES += rostelecom_s1010-breed
++TARGET_DEVICES += rostelecom_s1010-breed-web
 +
  define Device/sanlinking_d240
    SOC := mt7620a
@@ -87,7 +87,7 @@ index af76320..febb81e 100644
  	ucidef_set_led_netdev "internet" "internet" "green:wifi" "eth0"
  	;;
  rostelecom,rt-fl-1|\
-+rostelecom,s1010-breed|\
++rostelecom,s1010-breed-web|\
  rostelecom,s1010)
  	ucidef_set_led_switch "lan-1" "lan-1" "green:lan-1" "switch0" "0x02"
  	ucidef_set_led_switch "lan-2" "lan-2" "green:lan-2" "switch0" "0x04"
@@ -99,7 +99,7 @@ index 208cb64..32a893e 100644
  	phicomm,k2-v22.4|\
  	phicomm,k2-v22.5|\
  	rostelecom,rt-fl-1|\
-+	rostelecom,s1010-breed|\
++	rostelecom,s1010-breed-web|\
  	rostelecom,s1010|\
  	trendnet,tew-810dr|\
  	zbtlink,zbt-we2026)
@@ -107,7 +107,7 @@ index 208cb64..32a893e 100644
  	linksys,e1700)
  		wan_mac=$(mtd_get_mac_ascii config WAN_MAC_ADDR)
  		;;
-+	rostelecom,s1010-breed)
++	rostelecom,s1010-breed-web)
 +		label_mac=$(mtd_get_mac_binary Factory 0x28)
 +		wan_mac=$(macaddr_add "$label_mac" 10)
 +		;;
@@ -125,16 +125,16 @@ index 6dd7fc7..8cfbfb6 100755
 +s1010_breed_check_image() {
 +	local size
 +	size="$(wc -c < "$1")" || return 1
-+	[ "$size" -le $((0xf20000)) ] &&
-+		grep -Eq '^mtd[0-9]+: 00f20000 [0-9a-f]+ "firmware"$' /proc/mtd &&
++	[ "$size" -le $((0xef0000)) ] &&
++		grep -Eq '^mtd[0-9]+: 00ef0000 [0-9a-f]+ "firmware"$' /proc/mtd &&
 +		[ "$(get_magic_long "$1")" = 27051956 ] || {
-+		echo "Expected an S1010 Breed uImage and a 0xf20000-byte firmware partition."
++		echo "Expected an S1010 Breed uImage and a 0xef0000-byte firmware partition."
 +		return 1
 +	}
 +}
 +
  platform_check_image() {
-+	[ "$(board_name)" != rostelecom,s1010-breed ] || s1010_breed_check_image "$1" || return 1
++	[ "$(board_name)" != rostelecom,s1010-breed-web ] || s1010_breed_check_image "$1" || return 1
  	return 0
  }
  
@@ -142,7 +142,7 @@ index 6dd7fc7..8cfbfb6 100755
  		}
  		default_do_upgrade "$1"
  		;;
-+	rostelecom,s1010-breed)
++	rostelecom,s1010-breed-web)
 +		s1010_breed_check_image "$1" || return 1
 +		default_do_upgrade "$1"
 +		;;

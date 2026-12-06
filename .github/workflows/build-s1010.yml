@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - 's1010'
+      - 's1010-breed-web'
 
 permissions:
   contents: read
@@ -17,7 +17,7 @@ env:
   OPENWRT_VERSION: "25.12.6"
   OPENWRT_TARGET: "ramips"
   OPENWRT_SUBTARGET: "mt7620"
-  OPENWRT_PROFILE: "rostelecom_s1010-breed"
+  OPENWRT_PROFILE: "rostelecom_s1010-breed-web"
 
 jobs:
   build:
@@ -272,7 +272,7 @@ jobs:
           SIZE="$(stat -c '%s' "$IMAGE")"
           ROOTFS_OFFSET="$(python3 s1010/audit-breed-image.py "$IMAGE")"
           "$IMAGEBUILDER_DIR/staging_dir/host/bin/fwtool" -i "$OUT/sysupgrade-metadata.json" "$IMAGE"
-          jq -e '.supported_devices == ["rostelecom,s1010-breed"]' "$OUT/sysupgrade-metadata.json"
+          jq -e '.supported_devices == ["rostelecom,s1010-breed-web"]' "$OUT/sysupgrade-metadata.json"
           MANIFEST="$OUT/openwrt-${OPENWRT_VERSION}-${OPENWRT_TARGET}-${OPENWRT_SUBTARGET}-${OPENWRT_PROFILE}.manifest"
           for package in tachyon luci-base luci-app-firewall luci-ssl luci-i18n-base-ru luci-i18n-firewall-ru \
               uhttpd kmod-rt2800-soc kmod-mt76x2 wpad-basic-mbedtls swconfig netifd \
@@ -297,6 +297,7 @@ jobs:
           cmp "$ROOTFS/root/lib/upgrade/platform.sh" s1010/files/lib/upgrade/platform.sh
           test -x "$ROOTFS/root/etc/init.d/tachyon"
           cp "$IMAGE" "$OUT/"
+          python3 s1010/wrap-breed-web.py "$IMAGE" "$OUT/openwrt-s1010-breed-r1337-web-install.bin"
           {
             echo "Project: Tachyon S1010"
             echo "OpenWrt: $OPENWRT_VERSION"
@@ -304,7 +305,7 @@ jobs:
             echo "Profile: $OPENWRT_PROFILE"
             echo "Firmware bytes: $SIZE"
             echo "SquashFS offset: $ROOTFS_OFFSET"
-            echo "Physical firmware interval: [0x70000, 0xf90000)"
+            echo "Physical firmware interval: [0xa0000, 0xf90000)"
             echo "Tachyon edition: Light"
             echo "Tachyon source commit: $(git rev-parse HEAD)"
             echo "Tachyon version: $TACHYON_VERSION"
@@ -331,7 +332,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: tachyon-s1010-breed-candidate-openwrt-${{ env.OPENWRT_VERSION }}
+          name: tachyon-s1010-breed-web-openwrt-${{ env.OPENWRT_VERSION }}
           path: |
             dist/firmware/*
             dist/tachyon/tachyon-s1010.apk

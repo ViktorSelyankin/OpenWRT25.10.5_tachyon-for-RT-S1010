@@ -13,7 +13,7 @@ kdir=$(realpath build_dir/target-mipsel_24kc_musl/linux-ramips_mt7620)
 linux="$kdir/linux-6.12.112"
 host="$ib/staging_dir/host/bin"
 dts="$ib/target/linux/ramips/dts"
-device=mt7620a_rostelecom_s1010-breed
+device=mt7620a_rostelecom_s1010-breed-web
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 
@@ -50,10 +50,10 @@ cat "$kdir/vmlinux" "$scratch/$device.dtb" > "$scratch/kernel"
 "$host/lzma" e "$scratch/kernel" -lc1 -lp2 -pb2 "$scratch/kernel.lzma"
 "$host/mkimage" -A mips -O linux -T kernel -C lzma \
     -a 0x80000000 -e 0x80000000 -n 'OpenWrt S1010 Breed' \
-    -d "$scratch/kernel.lzma" "$kdir/rostelecom_s1010-breed-kernel.bin"
+    -d "$scratch/kernel.lzma" "$kdir/rostelecom_s1010-breed-web-kernel.bin"
 
 # ImageBuilder reads its profile list and base-files from the release archives.
-sed -i 's/rostelecom_s1010$/rostelecom_s1010-breed/; s/rostelecom,s1010$/rostelecom,s1010-breed/' .targetinfo
+sed -i 's/rostelecom_s1010$/rostelecom_s1010-breed-web/; s/rostelecom,s1010$/rostelecom,s1010-breed-web/' .targetinfo
 rm -f .profiles.mk
 base=target/linux/ramips/mt7620/base-files
 for file in etc/board.d/01_leds etc/board.d/02_network lib/upgrade/platform.sh; do

@@ -6,7 +6,7 @@ import zlib
 from pathlib import Path
 
 ERASE_BLOCK = 0x10000
-FIRMWARE_SIZE = 0xF20000
+FIRMWARE_SIZE = 0xEF0000
 UIMAGE = struct.Struct(">7I4B32s")
 
 
