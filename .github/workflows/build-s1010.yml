@@ -34,7 +34,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ViktorSelyankin/tachyon-core
-          ref: c5ef0b3fafca7187588c4e61791e1f75231de9e4
+          ref: be265ae3708115e8c7c304bf73301e3c1a07f3d5
           path: core-src
           persist-credentials: false
 
