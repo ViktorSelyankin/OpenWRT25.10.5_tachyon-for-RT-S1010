@@ -36,7 +36,7 @@ Workflow `Tachyon S1010 firmware` запускается при push в `s1010` 
 Он проверяет наличие sysupgrade, обе CRC заголовка uImage и его данных,
 адреса, границы SquashFS, резерв для overlay и метаданные профиля.
 Из SquashFS извлекаются оба исполняемых файла для проверки MIPS32r2,
-little-endian, o32, soft-float и статической линковки. Манифест проверяется
+little-endian, o32, soft-float и статической линковки. Оба запускаются в QEMU с CPU 24Kc. Манифест проверяется
 на наличие пакетов LuCI, HTTPS, Wi-Fi, SSH, DHCP, firewall и nftables.
 Сборка сохраняет журналы, хеши и прошедший эти проверки кандидат.
 
