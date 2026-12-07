@@ -232,7 +232,7 @@ jobs:
         run: |
           set -euo pipefail
           cd "$IMAGEBUILDER_DIR"
-          PACKAGES="tachyon luci-ssl luci-i18n-base-ru luci-i18n-firewall-ru ca-bundle curl ip-full kmod-inet-diag kmod-tun kmod-nft-tproxy kmod-nft-socket kmod-nft-fib"
+          PACKAGES="tachyon zram-swap luci-light px5g-mbedtls luci-i18n-base-ru luci-i18n-firewall-ru ca-bundle curl ip-full kmod-inet-diag kmod-tun kmod-nft-tproxy kmod-nft-socket kmod-nft-fib"
           echo "PACKAGES=$PACKAGES" >> "$GITHUB_ENV"
           {
             echo "OpenWrt ImageBuilder package selection:"
@@ -241,7 +241,7 @@ jobs:
             echo "ImageBuilder profile:"
             make info
           } > "$GITHUB_WORKSPACE/dist/firmware/imagebuilder-profile.txt"
-          make image PROFILE="$OPENWRT_PROFILE" PACKAGES="$PACKAGES" FILES="$GITHUB_WORKSPACE/s1010/files" 2>&1 | tee "$GITHUB_WORKSPACE/dist/firmware/imagebuilder-build.log"
+          make image PROFILE="$OPENWRT_PROFILE" PACKAGES="$PACKAGES" DISABLED_SERVICES=tachyon FILES="$GITHUB_WORKSPACE/s1010/files" 2>&1 | tee "$GITHUB_WORKSPACE/dist/firmware/imagebuilder-build.log"
 
       - name: Diagnose root filesystem size
         if: always()
@@ -274,7 +274,7 @@ jobs:
           "$IMAGEBUILDER_DIR/staging_dir/host/bin/fwtool" -i "$OUT/sysupgrade-metadata.json" "$IMAGE"
           jq -e '.supported_devices == ["rostelecom,s1010-breed-web"]' "$OUT/sysupgrade-metadata.json"
           MANIFEST="$OUT/openwrt-${OPENWRT_VERSION}-${OPENWRT_TARGET}-${OPENWRT_SUBTARGET}-${OPENWRT_PROFILE}.manifest"
-          for package in tachyon luci-base luci-app-firewall luci-ssl luci-i18n-base-ru luci-i18n-firewall-ru \
+          for package in tachyon zram-swap kmod-zram luci-base luci-light luci-app-firewall px5g-mbedtls luci-i18n-base-ru luci-i18n-firewall-ru \
               uhttpd kmod-rt2800-soc kmod-mt76x2 wpad-basic-mbedtls swconfig netifd \
               dnsmasq dropbear firewall4 nftables-json curl ip-full kmod-inet-diag kmod-tun kmod-nft-tproxy \
               kmod-nft-socket kmod-nft-fib; do
@@ -283,10 +283,15 @@ jobs:
               exit 1
             fi
           done
+          if grep -q '^luci-app-package-manager ' "$MANIFEST"; then
+            echo "::error::The web package manager was included in the lightweight image"
+            exit 1
+          fi
           ROOTFS="$(mktemp -d)"
           trap 'rm -rf "$ROOTFS"' EXIT
           unsquashfs -no-progress -offset "$ROOTFS_OFFSET" -d "$ROOTFS/root" "$IMAGE" \
-            usr/bin/tachyon usr/bin/tachyon-core etc/init.d/tachyon lib/upgrade/platform.sh
+            usr/bin/tachyon usr/bin/tachyon-core etc/init.d/tachyon etc/rc.d \
+            etc/uci-defaults/99-tachyon-s1010 lib/upgrade/platform.sh
           for binary in tachyon tachyon-core; do
             bash s1010/check-mipsel-abi.sh "$ROOTFS/root/usr/bin/$binary" > "$OUT/$binary-elf.txt"
           done
@@ -296,6 +301,9 @@ jobs:
           cmp "$ROOTFS/root/usr/bin/tachyon-core" dist/core/tachyon-core-mipsel
           cmp "$ROOTFS/root/lib/upgrade/platform.sh" s1010/files/lib/upgrade/platform.sh
           test -x "$ROOTFS/root/etc/init.d/tachyon"
+          test -L "$ROOTFS/root/etc/rc.d/S15zram"
+          test ! -e "$ROOTFS/root/etc/rc.d/S99tachyon"
+          cmp "$ROOTFS/root/etc/uci-defaults/99-tachyon-s1010" s1010/files/etc/uci-defaults/99-tachyon-s1010
           cp "$IMAGE" "$OUT/"
           python3 s1010/wrap-breed-web.py "$IMAGE" "$OUT/openwrt-s1010-breed-r1337-web-install.bin"
           {

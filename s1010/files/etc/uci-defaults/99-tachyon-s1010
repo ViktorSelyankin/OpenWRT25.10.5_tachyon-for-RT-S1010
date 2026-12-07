@@ -1,19 +1,30 @@
 #!/bin/sh
-# Tachyon S1010 first-boot initialization.
-# The ImageBuilder installs the Tachyon APK into the immutable firmware image;
-# this script enables the procd service after /overlay has been mounted.
 set -eu
-
-[ -x /usr/bin/tachyon ] || exit 1
-[ -x /usr/bin/tachyon-core ] || exit 1
-[ -x /etc/init.d/tachyon ] || exit 1
 
 mkdir -p /etc/tachyon /etc/tachyon-core /tmp/tachyon-rs /tmp/dnsmasq.d
 chmod 0700 /etc/tachyon
 
-# Keep the normal OpenWrt WAN/LAN/Wi-Fi/DHCP/firewall defaults intact.
-# Tachyon's daemon starts with its native defaults; the user imports the AWG
-# profile and selects/edits routing sections through the web UI.
-/etc/init.d/tachyon enable
+# Move the old factory address during an upgrade and leave custom LANs alone.
+case "$(uci -q get network.lan.ipaddr || true)" in
+	192.168.1.1/24)
+		uci delete network.lan.ipaddr
+		uci add_list network.lan.ipaddr='192.168.2.1/24'
+		uci commit network
+		;;
+	192.168.1.1)
+		if [ "$(uci -q get network.lan.netmask || true)" = '255.255.255.0' ]; then
+			uci set network.lan.ipaddr='192.168.2.1'
+			uci commit network
+		fi
+		;;
+esac
 
-exit 0
+if ! uci -q get 'system.@system[0].zram_size_mb' >/dev/null; then
+	uci set 'system.@system[0].zram_size_mb=24'
+	uci commit system
+fi
+
+if ! uci -q get 'luci.main.pollinterval' >/dev/null; then
+	uci set 'luci.main.pollinterval=15'
+	uci commit luci
+fi

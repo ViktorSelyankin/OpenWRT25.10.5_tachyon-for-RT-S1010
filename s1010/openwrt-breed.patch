@@ -114,6 +114,16 @@ index 208cb64..32a893e 100644
  	rostelecom,rt-fl-1|\
  	rostelecom,s1010)
  		label_mac=$(mtd_get_mac_binary "SC Nvram(permanent data)" 0x0)
+@@ -464,6 +469,9 @@
+ board_config_update
+ board=$(board_name)
+ ramips_setup_interfaces $board
++[ "$board" != rostelecom,s1010-breed-web ] || \
++	ucidef_set_interface lan ipaddr 192.168.2.1
++
+ ramips_setup_macs $board
+ board_config_flush
+ 
 diff --git a/target/linux/ramips/mt7620/base-files/lib/upgrade/platform.sh b/target/linux/ramips/mt7620/base-files/lib/upgrade/platform.sh
 index 6dd7fc7..8cfbfb6 100755
 --- a/target/linux/ramips/mt7620/base-files/lib/upgrade/platform.sh
